@@ -1,0 +1,17 @@
+ShareX
+Copyright (c) ShareX contributors
+
+This product is a derivative work of LocalSend
+  Copyright (c) Tien Do Nam and LocalSend contributors
+  https://github.com/localsend/localsend
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Modifications made in ShareX (Apache-2.0 section 4(b)):
+  - Renamed the project, packages, crates, binaries and platform identifiers from LocalSend to ShareX.
+  - Replaced the network protocol identifiers (API prefix, default port, multicast groups) with ShareX
+    values; ShareX is NOT wire-compatible with LocalSend. See docs/SHAREX_CONSTANTS.md.
+  - Removed or neutralized upstream distribution channels, code signing, funding and sponsor references.
+  - Further functional changes are tracked in the project history.
+
+The LICENSE file is the unmodified Apache License 2.0 text. Upstream copyright notices that remain in
+source files and in app/assets/CHANGELOG.md (kept as upstream history) are preserved.

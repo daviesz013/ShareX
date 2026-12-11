@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# sharex-send-to: send files or folders to another ShareX device and report
+# the result with a desktop notification. Called by the file manager entries
+# that `sharex-context-menu` installs, never through a shell: every path and
+# name is handled as a separate, quoted argument.
+#
+# Usage:
+#   sharex-send-to --device FINGERPRINT [--name LABEL] [--] PATH...
+#   sharex-send-to --choose [--] PATH...     (pick the device in a dialog)
+#
+# Environment:
+#   SHAREX_CLI            path of the sharex-cli binary (default: PATH, ~/.local/bin, /opt/sharex, /usr/local/bin)
+#   SHAREX_SEND_TIMEOUT   seconds to wait for the receiver to accept (default: no limit)
+#
+# Exit status: 0 sent (or dialog cancelled), 1 failed, 2 usage error.
+
+set -u
+
+APP_NAME="ShareX"
+
+notify() { # notify <icon> <summary> <body>
+    local icon=$1 summary=$2 body=$3
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send --app-name="$APP_NAME" --icon="$icon" \
+            --hint=string:x-canonical-private-synchronous:sharex-send-to \
+            -- "$summary" "$body" 2>/dev/null && return 0
+    fi
+    printf '%s: %s\n' "$summary" "$body" >&2
+}
+
+die() { # die <status> <message>
+    notify dialog-error "$APP_NAME" "$2"
+    exit "$1"
+}
+
+find_cli() {
+    local candidate
+    if [ -n "${SHAREX_CLI:-}" ]; then
+        [ -x "$SHAREX_CLI" ] && { printf '%s' "$SHAREX_CLI"; return 0; }
+        return 1
+    fi
+    if candidate=$(command -v sharex-cli 2>/dev/null); then
+        printf '%s' "$candidate"
+        return 0
+    fi
+    for candidate in "$HOME/.local/bin/sharex-cli" /opt/sharex/sharex-cli /usr/local/bin/sharex-cli; do
+        [ -x "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+    done
+    return 1
+}
+
+# Decodes a file:// URI into a path (file managers sometimes hand those over).
+uri_to_path() {
+    local s=${1#file://}
+    s=${s//\\/\\\\}
+    printf '%b' "${s//%/\\x}"
+}
+
+# Prints the alias of a fingerprint from the (offline) paired list, if known.
+alias_of() { # alias_of <cli> <fingerprint>
+    local fp state name
+    while IFS=$'\t' read -r fp state name; do
+        if [ "${fp,,}" = "${2,,}" ]; then
+            printf '%s' "$name"
+            return 0
+        fi
+    done < <("$1" devices 2>/dev/null)
+    return 1
+}
+
+# Asks which device to use; prints the chosen fingerprint, nothing on cancel.
+choose_device() { # choose_device <cli>
+    local cli=$1 fp state name
+    local -a tags=() labels=()
+    notify network-wireless "$APP_NAME" "Searching for devices..."
+    while IFS=$'\t' read -r fp state name; do
+        [[ $fp =~ ^[0-9A-Fa-f]{8,128}$ ]] || continue
+        [ "$state" = offline ] && continue
+        tags+=("$fp")
+        labels+=("$name")
+    done < <("$cli" devices --discover 2>/dev/null)
+    if [ ${#tags[@]} -eq 0 ]; then
+        die 1 "No device found. Is ShareX open on the other computer?"
+    fi
+    local i choice=""
+    if command -v zenity >/dev/null 2>&1 || command -v yad >/dev/null 2>&1; then
+        local dialog=zenity
+        command -v zenity >/dev/null 2>&1 || dialog=yad
+        local -a rows=()
+        for i in "${!tags[@]}"; do rows+=("${tags[$i]}" "${labels[$i]}"); done
+        choice=$("$dialog" --list --title="Send with $APP_NAME" --text="Send to which device?" \
+            --column=ID --column=Device --hide-column=1 --print-column=1 --separator='' \
+            -- "${rows[@]}" 2>/dev/null) || return 0
+    elif command -v kdialog >/dev/null 2>&1; then
+        local -a rows=()
+        for i in "${!tags[@]}"; do rows+=("${tags[$i]}" "${labels[$i]}"); done
+        choice=$(kdialog --title "Send with $APP_NAME" --menu "Send to which device?" "${rows[@]}" 2>/dev/null) || return 0
+    else
+        die 1 "Install zenity, yad or kdialog to choose a device, or use the per-device menu entries."
+    fi
+    [[ $choice =~ ^[0-9A-Fa-f]{8,128}$ ]] && printf '%s' "$choice"
+    return 0
+}
+
+main() {
+    local device="" name="" choose=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --device) [ $# -ge 2 ] || die 2 "--device needs a fingerprint"; device=$2; shift 2 ;;
+            --name) [ $# -ge 2 ] || die 2 "--name needs a value"; name=$2; shift 2 ;;
+            --choose) choose=1; shift ;;
+            --) shift; break ;;
+            -*) die 2 "Unknown option: $1" ;;
+            *) break ;;
+        esac
+    done
+
+    local -a paths=() missing=()
+    local arg
+    for arg in "$@"; do
+        [[ $arg == file://* ]] && arg=$(uri_to_path "$arg")
+        [ -n "$arg" ] || continue
+        if [ -e "$arg" ]; then
+            # Absolute, so a name such as "-v" can never look like an option.
+            [[ $arg == /* ]] || arg="$PWD/$arg"
+            paths+=("$arg")
+        else
+            missing+=("$arg")
+        fi
+    done
+    [ ${#missing[@]} -eq 0 ] || die 1 "Not found: ${missing[0]}"
+    [ ${#paths[@]} -gt 0 ] || die 2 "No files to send."
+
+    local cli
+    cli=$(find_cli) || die 1 "sharex-cli was not found. Install it or set SHAREX_CLI."
+
+    if [ "$choose" -eq 1 ]; then
+        device=$(choose_device "$cli") || exit 1
+        [ -n "$device" ] || exit 0
+    fi
+    [[ $device =~ ^[0-9A-Fa-f]{8,128}$ ]] || die 2 "Invalid device id."
+    [ -n "$name" ] || name=$(alias_of "$cli" "$device") || name="${device:0:8}"
+
+    local count=${#paths[@]} what
+    if [ "$count" -eq 1 ]; then what=${paths[0]##*/}; else what="$count items"; fi
+    notify document-send "Sending to $name" "$what - waiting for $name to accept the request..."
+
+    local status=0
+    LOG_FILE=$(mktemp "${TMPDIR:-/tmp}/sharex-send-to.XXXXXX") || die 1 "Could not create a temporary file."
+    trap 'rm -f "$LOG_FILE"' EXIT
+
+    if [ -n "${SHAREX_SEND_TIMEOUT:-}" ] && command -v timeout >/dev/null 2>&1; then
+        timeout "$SHAREX_SEND_TIMEOUT" "$cli" send --to "fp:$device" -- "${paths[@]}" >"$LOG_FILE" 2>&1 </dev/null || status=$?
+    else
+        "$cli" send --to "fp:$device" -- "${paths[@]}" >"$LOG_FILE" 2>&1 </dev/null || status=$?
+    fi
+
+    if [ "$status" -eq 0 ]; then
+        notify emblem-ok-symbolic "Sent to $name" "$what"
+        exit 0
+    fi
+    local detail
+    # Terminal colors and carriage returns out, the last meaningful lines in.
+    detail=$(sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r/\n/g' "$LOG_FILE" | grep -v '^[[:space:]]*$' | tail -n 3)
+    [ "$status" -eq 124 ] && detail="Timed out waiting for $name."
+    notify dialog-error "Could not send to $name" "${detail:-sharex-cli exited with status $status}"
+    exit 1
+}
+
+main "$@"

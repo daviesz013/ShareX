@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ShareX
+Exec=sharex_app
+Icon=sharex
+Type=Application
+Terminal=false
+Categories=Utility;
+Comment=
+StartupWMClass=org.sharex.sharex_app
